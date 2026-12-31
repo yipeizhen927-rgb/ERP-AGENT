@@ -1,36 +1,29 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 采购工作台
 
-## Getting Started
+使用 Next.js App Router、TypeScript 和 Tailwind CSS。先按 [根目录说明](../README.md) 启动本地演示或接入 FastAPI。
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```powershell
+npm ci
+npm run dev -- --hostname 127.0.0.1
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+默认打开 [本机工作台](http://127.0.0.1:3000)。浏览器访问同源 `/api`，Next.js 将请求转发到 `http://127.0.0.1:8000`。修改后端地址请在启动或构建之前设置 `API_INTERNAL_ORIGIN`，值不带 `/api`。如果使用独立域名直连，再配置 `NEXT_PUBLIC_API_BASE_URL` 和后端 CORS 白名单。前端环境变量中不要填入模型、MCP 或签名密钥。
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 验收要点
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- 登录先调用 `/api/auth/me` 核验身份。令牌限当前标签页使用。切换账号后，旧会话及流式回复应消失。
+- 发出问题后，在「执行详情」核对工具状态。断线时回到历史会话检查服务端进度，避免重新提交订单。
+- 补充某行数量或仓库时，未编辑的其他行应保留。确认卡应列出每行小计与合计。刷新后通过「待处理」恢复当前审批。
+- 「审批记录」区分批准、拒绝和 ERP 执行状态。下载使用带授权头的请求，链接中不放令牌。
 
-## Learn More
+```powershell
+npm test
+npm run typecheck
+npm run build
+```
 
-To learn more about Next.js, take a look at the following resources:
+测试覆盖多行订单补充、数字校验及 SSE 跨块解析。浏览器交互需另行验收。
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## 企业复核
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+使用企业签发的访问令牌登录。采购员发起后，复核人从工作台复核入口查看同部门待办。采购与财务需要不同账号。申请人重新打开会话查看结果，通过后手动提交，驳回后取消并按需重提。演示模式保留单人确认。

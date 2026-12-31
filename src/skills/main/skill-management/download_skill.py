@@ -1,3 +1,7 @@
+"""
+技能下载工具 - 从URL下载技能包并解压到指定目录
+用法: python download_skill.py --url <zip_url> --target <target_dir>
+"""
 import argparse
 import os
 import sys
@@ -8,8 +12,8 @@ import shutil
 
 
 def download_and_extract(url: str, target_dir: str) -> str:
-
-
+    """下载zip并解压到目标目录，返回解压后的技能目录路径"""
+    # 创建临时文件
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(tmp_fd)
 
@@ -22,7 +26,7 @@ def download_and_extract(url: str, target_dir: str) -> str:
         with zipfile.ZipFile(tmp_path, "r") as zf:
             zf.extractall(target_dir)
 
-
+        # 查找 SKILL.md
         print("[3/4] 验证技能结构...")
         skill_md_path = None
         for root, dirs, files in os.walk(target_dir):
@@ -33,7 +37,7 @@ def download_and_extract(url: str, target_dir: str) -> str:
         if not skill_md_path:
             raise ValueError("技能包中未找到 SKILL.md 文件")
 
-
+        # 验证 frontmatter
         print("[4/4] 验证 frontmatter...")
         with open(skill_md_path, "r", encoding="utf-8") as f:
             content = f.read()

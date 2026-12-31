@@ -1,54 +1,54 @@
 "use client";
 
-import { useRef, useCallback } from "react";
+import { useRef, useCallback, useEffect } from "react";
 import { SSEParser } from "@/lib/sse-parser";
-import { SSEEvent } from "@/lib/types";
+import type { SSEEvent } from "@/lib/types";
 
-interface UseSSEOptions {
+interface Options {
   onEvent: (event: SSEEvent) => void;
-  onError?: (error: Error) => void;
-  onComplete?: () => void;
+  onError: (error: Error) => void;
+  onComplete: () => void;
 }
 
-export function useSSE({ onEvent, onError, onComplete }: UseSSEOptions) {
-  const parserRef = useRef(new SSEParser());
-  const abortRef = useRef<AbortController | null>(null);
-
-  const handleChunk = useCallback(
-    (chunk: string) => {
-      const events = parserRef.current.parse(chunk);
-      for (const event of events) {
-        onEvent(event);
-      }
-    },
-    [onEvent]
-  );
+export function useSSE({ onEvent, onError, onComplete }: Options) {
+  const active = useRef<AbortController | null>(null);
+  const abort = useCallback(() => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
+  useEffect(() => abort, [abort]);
 
   const start = useCallback(
     async (fetchFn: (onChunk: (c: string) => void, signal: AbortSignal) => Promise<void>) => {
-                
-      abortRef.current?.abort();
+      abort();
       const controller = new AbortController();
-      abortRef.current = controller;
-      parserRef.current.reset();
-
-      try {
-        await fetchFn(handleChunk, controller.signal);
-        onComplete?.();
-      } catch (err: unknown) {
-        if (err instanceof Error && err.name === "AbortError") {
-          return;          
+      active.current = controller;
+      const parser = new SSEParser();
+      let done = false;
+      function publish(events: SSEEvent[]) {
+        for (const event of events) {
+          if (controller.signal.aborted || done) return;
+          if (event.type === "error") {
+            throw new Error(event.message + (event.trace_id ? `（请求编号 ${event.trace_id}）` : ""));
+          }
+          done = event.type === "done";
+          onEvent(event);
         }
-        onError?.(err instanceof Error ? err : new Error(String(err)));
       }
-    },
-    [handleChunk, onError, onComplete]
+      try {
+        await fetchFn((chunk) => publish(parser.parse(chunk)), controller.signal);
+        if (controller.signal.aborted) return;
+        publish(parser.flush());
+        if (!done) throw new Error("连接意外中断，请重新打开会话核对执行结果。");
+        onComplete();
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        onError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        if (active.current === controller) active.current = null;
+      }
+    }, [abort, onEvent, onError, onComplete]
   );
-
-  const abort = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-  }, []);
-
   return { start, abort };
 }

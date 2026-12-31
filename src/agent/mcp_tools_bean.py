@@ -1,5 +1,12 @@
+"""
+MCP 工具分类 Bean
+将 MCP 工具按用途分组：analyst_tools / order_tools。
+"""
 from typing import List
 from langchain_core.tools import BaseTool
+
+
+# 分析子Agent使用的工具名关键字
 ANALYST_TOOL_PATTERNS = [
     "supplier_query",
     "supplier_page",
@@ -18,7 +25,10 @@ ANALYST_TOOL_PATTERNS = [
     "order_get",
     "generate_chart",
     "web_search",
+    "request_user_input",
 ]
+
+# 订单子Agent使用的工具名关键字
 ORDER_TOOL_PATTERNS = [
     "order_create",
     "order_update",
@@ -26,6 +36,7 @@ ORDER_TOOL_PATTERNS = [
     "order_page",
     "order_update_status",
     "request_order_info",
+    "request_user_input",
     "part_query",
     "part_search",
     "supplier_query",
@@ -33,10 +44,6 @@ ORDER_TOOL_PATTERNS = [
 ]
 
 
-
-
-
-#此函数就是一个工具分配员
 def classify_tools(all_tools: List[BaseTool]) -> dict:
     """将工具按用途分类"""
     tool_map = {t.name: t for t in all_tools}
@@ -59,5 +66,3 @@ def classify_tools(all_tools: List[BaseTool]) -> dict:
         "order_tools": order_tools,
         "all_tools": all_tools,
     }
-
-

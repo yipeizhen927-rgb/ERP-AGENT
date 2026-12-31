@@ -1,3 +1,7 @@
+"""
+技能分配工具
+下载 → 创建 → 测试 → 分配 → 持久化
+"""
 import os
 import shutil
 from pathlib import Path
@@ -19,7 +23,7 @@ def assign_skill(skill_name: str, agent_name: str = "main") -> str:
     Returns:
         分配结果描述
     """
-
+    # 查找技能目录
     skill_path = None
     for scope_dir in SKILLS_BASE_DIR.iterdir():
         if scope_dir.is_dir():
@@ -29,7 +33,7 @@ def assign_skill(skill_name: str, agent_name: str = "main") -> str:
                 break
 
     if skill_path is None:
-
+        # 也检查直接在 scope 下的 .md 文件
         for scope_dir in SKILLS_BASE_DIR.iterdir():
             if scope_dir.is_dir():
                 candidate = scope_dir / f"{skill_name}.md"
@@ -46,7 +50,7 @@ def assign_skill(skill_name: str, agent_name: str = "main") -> str:
                         available.append(item.name)
         return f"技能 '{skill_name}' 未找到。可用技能: {', '.join(available)}"
 
-
+    # 如果目标是子Agent，复制到对应 scope。
     if agent_name != "main":
         target_dir = SKILLS_BASE_DIR / agent_name / skill_name
         if not target_dir.exists():

@@ -1,14 +1,11 @@
-"use client";
+import { Boxes } from "lucide-react";
 
 export default function Logo() {
   return (
-    <div className="flex items-center gap-3 px-4 py-5">
-      <div className="w-9 h-9 rounded-lg bg-[#2563EB] flex items-center justify-center">
-        <span className="text-white font-bold text-sm">采</span>
-      </div>
-      <div className="flex flex-col">
-        <span className="text-sm font-semibold text-gray-900">智能采购助手</span>
-        <span className="text-[11px] text-gray-400">ERP Agent</span>
+    <div className="flex items-center gap-3 px-5 py-6">
+      <div className="rounded-xl bg-blue-700 p-2.5 text-white"><Boxes size={21} /></div>
+      <div className="text-base font-semibold text-slate-900">采购工作台
+        <span className="mt-0.5 block text-[10px] font-medium tracking-[0.12em] text-slate-500">ERP PROCUREMENT</span>
       </div>
     </div>
   );

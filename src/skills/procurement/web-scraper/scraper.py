@@ -1,3 +1,7 @@
+"""
+网页抓取脚本 - 在沙箱内执行
+用法: python scraper.py --url <target_url> [--output /output/scraped.json] [--selector body] [--timeout 30]
+"""
 import argparse
 import json
 import sys
@@ -15,7 +19,7 @@ except ImportError:
 
 
 def scrape_page(url: str, selector: str = "body", timeout: int = 30) -> dict:
-
+    """抓取网页内容并提取结构化数据"""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
@@ -26,14 +30,14 @@ def scrape_page(url: str, selector: str = "body", timeout: int = 30) -> dict:
 
     soup = BeautifulSoup(response.text, "lxml")
 
-
+    # 提取标题
     title = soup.title.string.strip() if soup.title else ""
 
-
+    # 提取指定选择器的文本
     target = soup.select_one(selector)
     content = target.get_text(separator="\n", strip=True) if target else ""
 
-
+    # 提取表格
     tables = []
     for table in soup.find_all("table"):
         rows = []
@@ -44,7 +48,7 @@ def scrape_page(url: str, selector: str = "body", timeout: int = 30) -> dict:
         if rows:
             tables.append(rows)
 
-
+    # 提取链接
     links = []
     for a in soup.find_all("a", href=True)[:50]:
         text = a.get_text(strip=True)
@@ -54,7 +58,7 @@ def scrape_page(url: str, selector: str = "body", timeout: int = 30) -> dict:
     return {
         "url": url,
         "title": title,
-        "content": content[:10000],  
+        "content": content[:10000],  # 限制长度
         "tables": tables[:10],
         "links": links,
         "scraped_at": datetime.now().isoformat(),
@@ -72,7 +76,7 @@ def main():
     try:
         result = scrape_page(args.url, args.selector, args.timeout)
 
-
+        # 确保输出目录存在
         import os
         os.makedirs(os.path.dirname(args.output), exist_ok=True)
 

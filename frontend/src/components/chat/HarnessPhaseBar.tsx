@@ -18,10 +18,10 @@ const PHASES = [
 
 const PHASE_ORDER = ["thinking", "planning", "executing", "reviewing", "done"];
 
-   
-                   
-                             
-   
+/**
+ * Harness 工作流阶段指示器
+ * 展示: 思考 → 规划 → 执行 → 审查 → 完成
+ */
 export default function HarnessPhaseBar({ phase, phaseLabel, visible }: Props) {
   if (!visible || phase === "idle") return null;
 
@@ -37,7 +37,7 @@ export default function HarnessPhaseBar({ phase, phaseLabel, visible }: Props) {
 
           return (
             <div key={p.key} className="flex items-center">
-              {          }
+              {/* 阶段节点 */}
               <div className="flex flex-col items-center gap-0.5">
                 <div
                   className={`w-7 h-7 rounded-full flex items-center justify-center transition-all duration-300 ${
@@ -59,7 +59,7 @@ export default function HarnessPhaseBar({ phase, phaseLabel, visible }: Props) {
                 </span>
               </div>
 
-              {         }
+              {/* 连接线 */}
               {idx < PHASES.length - 1 && (
                 <div
                   className={`w-8 h-0.5 mx-0.5 mb-3 rounded transition-colors duration-300 ${
@@ -72,7 +72,7 @@ export default function HarnessPhaseBar({ phase, phaseLabel, visible }: Props) {
         })}
       </div>
 
-      {            }
+      {/* 当前阶段标签 */}
       {phaseLabel && (
         <div className="text-center mt-1">
           <span className="text-xs text-gray-500 animate-pulse">{phaseLabel}</span>

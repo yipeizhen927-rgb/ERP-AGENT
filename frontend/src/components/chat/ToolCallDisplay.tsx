@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Wrench, CheckCircle, Loader2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Wrench, CheckCircle, CircleAlert, Loader2 } from "lucide-react";
 import { ToolCallInfo } from "@/lib/types";
 
 interface Props {
@@ -14,6 +14,10 @@ export default function ToolCallDisplay({ toolCall }: Props) {
   const statusIcon =
     toolCall.status === "running" ? (
       <Loader2 size={13} className="text-blue-500 animate-spin" />
+    ) : toolCall.status === "paused" || toolCall.status === "unknown" ? (
+      <span className="text-slate-600">{toolCall.status === "paused" ? "已暂停" : "待核对"}</span>
+    ) : toolCall.status === "error" ? (
+      <CircleAlert size={13} className="text-red-600" />
     ) : (
       <CheckCircle size={13} className="text-green-500" />
     );

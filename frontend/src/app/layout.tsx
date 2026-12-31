@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  authors: [{ name: "yipeizhen927-rgb", url: "https://github.com/yipeizhen927-rgb" }],
   title: "智能采购助手 - ERP Agent",
   description: "基于 Harness Engineering 架构的智能采购助手",
 };

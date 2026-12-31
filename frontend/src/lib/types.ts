@@ -1,4 +1,4 @@
-                       
+// ===== SSE 事件类型 =====
 export interface SSETokenEvent {
   type: "token";
   content: string;
@@ -13,11 +13,15 @@ export interface SSEToolStartEvent {
 
 export interface SSEToolArgsEvent {
   type: "tool_args";
+  id: string;
   args: string;
 }
 
 export interface SSEToolResultEvent {
   type: "tool_result";
+  id: string;
+  failed: boolean;
+  uncertain?: boolean;
   name: string;
   content: string;
 }
@@ -27,10 +31,8 @@ export interface SSEToolEndEvent {
   id: string;
 }
 
-export interface SSEInterruptEvent {
+export interface SSEInterruptEvent extends InterruptData {
   type: "interrupt";
-  interrupt_type: "hitl_approval" | "order_info_supplement";
-  data: InterruptData;
 }
 
 export interface SSEDoneEvent {
@@ -49,7 +51,7 @@ export interface SSETodoUpdateEvent {
   phase?: string;
   todos?: { id: string; content: string; status: string }[];
   status_change?: string;
-                  
+  // legacy fields
   tool?: string;
   args?: string;
   result?: string;
@@ -61,7 +63,23 @@ export interface SSEPhaseEvent {
   label: string;
 }
 
+export interface SSEReviewResultEvent {
+  type: "review_result";
+  verdict: string;
+  explanation?: string;
+  criteria?: { name?: string; passed?: boolean; gap?: string }[];
+  iteration?: number;
+}
+
+export interface SSERevisionEvent {
+  type: "revision";
+  verdict: string;
+  iteration?: number;
+  explanation?: string;
+}
+
 export type SSEEvent =
+  | { type: "error"; message: string; trace_id?: string }
   | SSETokenEvent
   | SSEToolStartEvent
   | SSEToolArgsEvent
@@ -71,28 +89,60 @@ export type SSEEvent =
   | SSEDoneEvent
   | SSEThinkingEvent
   | SSETodoUpdateEvent
-  | SSEPhaseEvent;
+  | SSEPhaseEvent
+  | SSEReviewResultEvent
+  | SSERevisionEvent;
 
-                   
+// ===== 中断数据 =====
+export interface InputFieldOption {
+  value: string;
+  label: string;
+}
+
+export interface InputFieldSpec {
+  key: string;
+  label: string;
+  type?: "text" | "number" | "date" | "select" | "textarea" | "confirm";
+  required?: boolean;
+  placeholder?: string;
+  help?: string;
+  defaultValue?: string;
+  options?: InputFieldOption[];
+}
+
+export interface ApprovalAction {
+  tool_name: string;
+  order_data?: Record<string, unknown>;
+  error?: string;
+}
+
 export interface InterruptData {
+  interrupt_id: string;
+  actions?: ApprovalAction[];
+  can_approve?: boolean;
+  review?: { state: string; next_role?: string };
   interrupt_type: string;
-                          
+  // order_info_supplement
   extracted_data?: Record<string, unknown>;
   missing_fields?: string[];
   message?: string;
-                  
+  // user_input_request
+  title?: string;
+  description?: string;
+  fields?: InputFieldSpec[];
+  // hitl_approval
   order_data?: Record<string, unknown>;
   tool_name?: string;
   tool_args?: Record<string, unknown>;
 }
 
-                   
+// ===== 消息类型 =====
 export interface ToolCallInfo {
   id: string;
   name: string;
   args: string;
   result?: string;
-  status: "running" | "done" | "error";
+  status: "running" | "done" | "error" | "paused" | "unknown";
 }
 
 export interface ChatMessage {
@@ -104,7 +154,7 @@ export interface ChatMessage {
   timestamp: number;
 }
 
-                        
+// ===== TODO 任务列表 =====
 export interface TodoItem {
   id: string;
   content: string;
@@ -116,28 +166,28 @@ export interface TodoState {
   visible: boolean;
 }
 
-                   
+// ===== 会话历史 =====
 export interface Conversation {
+  pending?: boolean;
   thread_id: string;
   title: string;
   created_at: string;
   updated_at: string;
 }
 
-                    
+// ===== 请求/响应 =====
 export interface ChatRequest {
   message: string;
   thread_id: string;
-  user_id: string;
-  username: string;
 }
 
 export interface ResumeRequest {
   thread_id: string;
+  interrupt_id: string;
   resume_data: Record<string, unknown>;
 }
 
-                   
+// ===== 功能卡片 =====
 export interface CapabilityCard {
   icon: string;
   title: string;

@@ -1,23 +1,19 @@
 "use client";
 
-import ReactMarkdown from "react-markdown";
 import { Bot, User } from "lucide-react";
 import { ChatMessage } from "@/lib/types";
 import ToolCallDisplay from "./ToolCallDisplay";
-import StreamingText from "./StreamingText";
+import MarkdownContent from "./MarkdownContent";
+import StreamingMarkdown from "./StreamingMarkdown";
 
 interface Props {
   message: ChatMessage;
   isStreaming?: boolean;
-  showToolCalls?: boolean;
 }
 
-export default function MessageBubble({
-  message,
-  isStreaming,
-  showToolCalls = true,
-}: Props) {
+export default function MessageBubble({ message, isStreaming }: Props) {
   const isUser = message.role === "user";
+  const hasToolCalls = Boolean(message.toolCalls && message.toolCalls.length > 0);
 
   return (
     <div
@@ -36,31 +32,30 @@ export default function MessageBubble({
             : "bg-white border border-gray-200 text-gray-800 rounded-bl-md shadow-sm"
         }`}
       >
-        {            }
-        {!isUser && showToolCalls && message.toolCalls && message.toolCalls.length > 0 && (
-          <div className="mb-2">
-            {message.toolCalls.map((tc) => (
-              <ToolCallDisplay key={tc.id} toolCall={tc} />
-            ))}
-          </div>
+        {/* 工具调用：默认折叠，点击“执行详情”才展开 */}
+        {!isUser && hasToolCalls && (
+          <details className="mb-2 rounded-lg border border-gray-100 bg-gray-50/60 px-2.5 py-1.5">
+            <summary className="cursor-pointer select-none text-[11px] text-gray-500">
+              执行详情（{message.toolCalls!.length} 个工具）
+            </summary>
+            <div className="mt-1.5 space-y-1">
+              {message.toolCalls!.map((tc) => (
+                <ToolCallDisplay key={tc.id} toolCall={tc} />
+              ))}
+            </div>
+          </details>
         )}
 
-        {          }
+        {/* 消息内容：统一使用 Markdown 渲染（支持表格） */}
         {isUser ? (
           <p className="text-sm whitespace-pre-wrap">{message.content}</p>
-        ) : isStreaming && !message.content ? (
-          <StreamingText text="" />
         ) : isStreaming ? (
-          <div className="text-sm markdown-body">
-            <StreamingText text={message.content} />
-          </div>
+          <StreamingMarkdown text={message.content} />
         ) : (
-          <div className="text-sm markdown-body">
-            <ReactMarkdown>{message.content}</ReactMarkdown>
-          </div>
+          <MarkdownContent content={message.content} />
         )}
 
-        {          }
+        {/* 来源标识 */}
         {!isUser && message.source && message.source !== "main" && (
           <div className="mt-2 pt-1.5 border-t border-gray-100">
             <span className="text-[10px] text-gray-400">

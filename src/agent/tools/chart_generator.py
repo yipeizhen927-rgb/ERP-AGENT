@@ -30,20 +30,24 @@ CHART_TYPES = [
 ]
 
 CHART_SCRIPT = '''
+import os
+os.environ.setdefault('MPLCONFIGDIR', '/tmp/matplotlib')
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 import json
 import sys
-import os
+from matplotlib import font_manager
 
-for font in ['SimHei', 'Microsoft YaHei', 'WenQuanYi Micro Hei', 'DejaVu Sans']:
-    try:
+# 只在字体真实存在时启用，避免设置不存在的字体导致中文变方块
+_available_fonts = {f.name for f in font_manager.fontManager.ttflist}
+for font in ['WenQuanYi Micro Hei', 'Noto Sans CJK SC', 'Source Han Sans SC',
+             'Microsoft YaHei', 'SimHei', 'DejaVu Sans']:
+    if font in _available_fonts:
         plt.rcParams['font.sans-serif'] = [font]
         break
-    except:
-        continue
+plt.rcParams['font.family'] = 'sans-serif'
 plt.rcParams['axes.unicode_minus'] = False
 
 params_path = sys.argv[1]
@@ -284,7 +288,6 @@ def generate_chart(
         sandbox.write_file(script_path, CHART_SCRIPT)
 
         # 安装依赖（仅首次，后续复用缓存）
-        sandbox.execute("pip install -q matplotlib numpy 2>/dev/null || true", timeout=60)
 
         # 在沙箱内执行图表生成
         result = sandbox.execute(f"python {script_path} {params_path}", timeout=30)

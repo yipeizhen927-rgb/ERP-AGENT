@@ -1,49 +1,47 @@
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
+import { useRef, useState, useCallback, useEffect } from "react";
 import { Conversation } from "@/lib/types";
 import { getConversations, deleteConversation } from "@/lib/api";
 
 export function useHistory() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [error, setError] = useState("");
+  const latest = useRef(0);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
   const refresh = useCallback(async () => {
+    const id = ++latest.current;
     setLoading(true);
     try {
       const data = await getConversations();
+      if (latest.current !== id) return;
+      setError("");
       setConversations(data);
     } catch {
-      // 静默失败
+      if (latest.current === id) setError("会话列表加载失败");
     } finally {
-      setLoading(false);
+      if (latest.current === id) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     refresh();
-                                  
+    // 窗口获得焦点时自动刷新（解决后端重启后历史不显示问题）
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
-                     
-    const retry = setTimeout(() => refresh(), 3000);
     return () => {
       window.removeEventListener("focus", onFocus);
-      clearTimeout(retry);
     };
   }, [refresh]);
 
   const remove = useCallback(
     async (threadId: string) => {
-      try {
-        await deleteConversation(threadId);
-        setConversations((prev) =>
-          prev.filter((c) => c.thread_id !== threadId)
-        );
-      } catch {
-        // 静默失败
-      }
+      await deleteConversation(threadId);
+      latest.current++;
+      setLoading(false);
+      setConversations((prev) => prev.filter((c) => c.thread_id !== threadId));
     },
     []
   );
@@ -56,7 +54,7 @@ export function useHistory() {
 
   return {
     conversations: filtered,
-    loading,
+    loading, error,
     searchQuery,
     setSearchQuery,
     refresh,

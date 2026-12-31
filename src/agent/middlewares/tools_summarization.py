@@ -1,10 +1,7 @@
-#本文件代码主要负责监控监控监控Agent的对话上下文长度
-#为什么需要监控？因为随着用户不断与Agent交互，历史对话会越来越多，导致：
-#Token消耗增加
-#大模型推理成本增加
-#重要信息可能被大量历史消息干扰
-#超出模型上下文窗口
-#解决这个问题的一种方式就是：上下文压缩
+"""
+中间件 5: compact_conversation 工具注册
+提供手动触发对话压缩的工具，当上下文过长时由 LLM 主动调用。
+"""
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, Runtime
@@ -12,10 +9,25 @@ from ..log_utils import middleware_logger
 
 
 class ToolsSummarizationMiddleware(AgentMiddleware):
-   
+    """
+    对话压缩工具中间件
+
+    职责：
+    - 注册 compact_conversation 工具到 Agent 工具列表
+    - 当对话上下文超过阈值时，LLM 可主动调用此工具压缩历史
+    - 压缩策略：保留最近 N 条 + 摘要前面的对话
+
+    注意：deepagents 框架已内置 SummarizationToolMiddleware，
+    本中间件作为补充，提供采购领域定制的压缩提示词。
+    """
 
     def __init__(self):
-        
+        """
+        初始化摘要监控中间件
+
+        注意：deepagents 框架已内置 SummarizationMiddleware + SummarizationToolMiddleware，
+        本中间件仅作为补充，提供采购领域定制的上下文长度监控。
+        """
         self.tools = []
 
     @property
@@ -23,13 +35,12 @@ class ToolsSummarizationMiddleware(AgentMiddleware):
         return "ToolsSummarizationMiddleware"
 
     def before_agent(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
-        #监控消息长度
-        #从agent的运行状态中获取所有消息，并统计消息数量
-        
+        """检查上下文长度，必要时注入压缩提示"""
+        # 框架内置的 SummarizationMiddleware 已处理自动压缩
+        # 本中间件仅记录状态供监控
         messages = state.get("messages", []) if isinstance(state, dict) else []
         msg_count = len(messages)
         if msg_count > 40:
-            #如果消息数量超过40条，就记录一条日志，提示可以考虑压缩上下文
             middleware_logger.debug(
                 f"Conversation length: {msg_count} messages (consider compacting)"
             )

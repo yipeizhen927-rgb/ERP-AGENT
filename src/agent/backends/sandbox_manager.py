@@ -1,41 +1,83 @@
+"""
+沙箱生命周期管理（Harness 五态模型）
 
+五态流转：
+┌─────────┐    认领     ┌─────────┐    持久化    ┌────────────┐
+│  预热池  │ ──────────→ │  已认领  │ ──────────→ │ MongoDB缓存 │
+│ (WARM)  │             │ (CLAIMED)│             │  (CACHED)  │
+└─────────┘             └─────────┘             └────────────┘
+     ↑                       │
+     │ 补充预热               │ 故障/超时
+     │                       ↓
+┌─────────┐             ┌─────────┐
+│  新建    │ ←────────── │  销毁    │
+│ (CREATE)│   预热池空    │(DESTROY)│
+└─────────┘             └─────────┘
+
+设计要点：
+- 预热池保持 N 个空闲容器，认领时 < 100ms
+- MongoDB 持久化 user→container 映射，服务重启不丢失
+- 健康检查 + 自动重建故障容器
+- 超时回收闲置沙箱（默认 30 分钟）
+"""
 import time
+import uuid
+import hashlib
 import threading
 from typing import Dict, Optional
 from datetime import datetime, timedelta
 
 from .custom_opensandbox import CustomOpenSandbox
-from .sandbox_setup import create_and_setup_sandbox, SandboxConfig, create_secure_sandbox
+from .sandbox_setup import SandboxConfig, create_secure_sandbox
 from ..log_utils import sandbox_logger
-
-#定义沙箱管理过程中可能出现的五种状态
-class SandboxState:#集中管理沙箱状态名称的类
-    WARM = "warm"     #已准备好，等待使用
-    CLAIMED = "claimed"#已分配给用户
-    CACHED = "cached" #分配关系已保存
-    CREATING = "creating" #正在创建沙箱
-    DESTROYED = "destroyed"#已销毁
-
-
+from ..config import (
+    SANDBOX_IMAGE,
+    SANDBOX_READ_ONLY,
+    SANDBOX_NETWORK_MODE,
+    SANDBOX_RUNTIME,
+    SANDBOX_WARM_POOL_SIZE,
+    SANDBOX_IDLE_TIMEOUT_MIN,
+)
 
 
-#为每个沙箱建立一份档案
+def _owner_marker(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+# ============================================================
+# 沙箱状态枚举
+# ============================================================
+
+class SandboxState:
+    WARM = "warm"           # 预热池中的空闲容器
+    CLAIMED = "claimed"     # 已分配给用户
+    CACHED = "cached"       # 已持久化到 MongoDB
+    CREATING = "creating"   # 正在创建中
+    DESTROYED = "destroyed" # 已销毁
+
+
+# ============================================================
+# 沙箱元数据
+# ============================================================
+
 class SandboxEntry:
+    """沙箱条目（跟踪容器的完整生命周期）"""
 
     def __init__(
         self,
         sandbox: CustomOpenSandbox,
         user_id: str = "",
-        state: str = SandboxState.WARM,#表示如果没有传入状态，就默认是WARM，也就是空闲，等待认领
-    ):#创建沙箱档案
+        state: str = SandboxState.WARM,
+    ):
         self.sandbox = sandbox
-        self.user_id = user_id#这三行把传入的参数保存为对象属性
+        self.user_id = user_id
         self.state = state
-        self.created_at = datetime.now()#档案创建的时间
-        self.claimed_at: Optional[datetime] = None#沙箱被用户认领的时间
-        self.last_active_at = datetime.now() #最近一次活动的时间
+        self.created_at = datetime.now()
+        self.claimed_at: Optional[datetime] = None
+        self.last_active_at = datetime.now()
 
-    def touch(self):#更新最近活动时间
+    def touch(self):
+        """更新活跃时间"""
         self.last_active_at = datetime.now()
 
     @property
@@ -46,10 +88,12 @@ class SandboxEntry:
     def container_id(self) -> str:
         return self.sandbox.container_id
 
-    def is_healthy(self) -> bool:#检查容器是否正常
+    def is_healthy(self) -> bool:
+        """检查容器是否健康"""
         return self.sandbox.ping()
 
-    def to_dict(self) -> dict:#把沙箱档案里的信息整理成Python字典
+    def to_dict(self) -> dict:
+        """序列化为字典（用于 MongoDB 存储）"""
         return {
             "container_name": self.container_name,
             "container_id": self.container_id,
@@ -61,34 +105,45 @@ class SandboxEntry:
         }
 
 
+# ============================================================
+# 沙箱生命周期管理器
+# ============================================================
 
+class SandboxManager:
+    """
+    沙箱生命周期管理器（Harness 五态模型）
 
+    核心职责：
+    1. 预热池管理：保持 N 个空闲容器随时可用
+    2. 认领机制：用户请求时从预热池快速分配
+    3. MongoDB 缓存：持久化 user→container 映射
+    4. 自动新建：预热池空时按需创建
+    5. 超时回收 + 故障自动重建
+    """
 
+    _instance: Optional['SandboxManager'] = None
 
-class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
-                     #而上一个sandboxentry：管理一个沙箱的档案
-
-    _instance: Optional['SandboxManager'] = None#保存唯一的管理器实例，最开始为None
-
-    def __new__(cls): #负责创建对象
+    def __new__(cls, *args, **kwargs):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
-    def __init__(#负责初始化对象
+    def __init__(
         self,
         warm_pool_size: int = 2,
         idle_timeout_minutes: int = 30,
     ):
         if self._initialized:
-            return #第一次没有初始化，不执行return，执行下面的代码
-                   #第二次，初始化过了，执行return
+            return
         self._initialized = True
 
-        self._entries: Dict[str, SandboxEntry] = {}
-        self._user_map: Dict[str, str] = {}
+        # --- 核心状态 ---
+        self._entries: Dict[str, SandboxEntry] = {}   # container_name → entry
+        self._active_runs: Dict[str, int] = {}
+        self._user_map: Dict[str, str] = {}           # user_id → container_name
 
+        # --- 配置 ---
         self._warm_pool_size = warm_pool_size
         self._idle_timeout = timedelta(minutes=idle_timeout_minutes)
         self._lock = threading.Lock()
@@ -98,24 +153,39 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
             f"idle_timeout={idle_timeout_minutes}min)"
         )
 
+        # 后台回收闲置沙箱（生产必需，避免容器泄漏）
+        self._cleanup_thread = threading.Thread(
+            target=self._cleanup_loop, daemon=True, name="sandbox-idle-cleaner"
+        )
+        self._cleanup_thread.start()
 
+    def _cleanup_loop(self):
+        while True:
+            time.sleep(60)
+            try:
+                self.cleanup_idle_sandboxes()
+            except Exception as e:
+                sandbox_logger.warning(f"Idle sandbox cleanup failed: {e}")
 
+    # ============================================================
+    # 预热池管理
+    # ============================================================
 
-
-
-    def ensure_warm_pool(self):#保证有足够的空闲沙箱
-        with self._lock:#前面self._lock = threading.lock()是创建这把锁，现在with self.lock()是使用这把锁
+    def ensure_warm_pool(self):
+        """确保预热池中有足够的空闲容器"""
+        with self._lock:
             warm_count = sum(
                 1 for e in self._entries.values()
-                if e.state == SandboxState.WARM #每找到一个空闲沙箱，就加一
+                if e.state == SandboxState.WARM
             )
 
             needed = self._warm_pool_size - warm_count
             if needed <= 0:
-                return   #如果不缺沙箱，直接return，不继续执行此函数下面的所有代码
+                return
 
             sandbox_logger.info(f"Warm pool refill: need {needed} more containers")
 
+        # 在锁外创建容器（避免长时间持有锁）
         for i in range(needed):
             try:
                 entry = self._create_warm_container()
@@ -127,61 +197,96 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
             except Exception as e:
                 sandbox_logger.error(f"Failed to create warm pool container: {e}")
 
-
-
-#创建一个预热容器
-
     def _create_warm_container(self) -> SandboxEntry:
-        ts = int(time.time() * 1000) % 100000
-        name = f"erp-sandbox-warm-{ts}"#得到一个动态生成的容器名称
+        """创建一个预热容器"""
+        # 生成唯一容器名
+        name = f"erp-sandbox-warm-{uuid.uuid4().hex}"
 
-        config = SandboxConfig(name=name, runtimes=["python"])#创建和配置Docker沙箱
+        config = SandboxConfig(
+            name=name,
+            runtimes=["python"],
+            read_only=SANDBOX_READ_ONLY,
+            network_mode=SANDBOX_NETWORK_MODE,
+            runtime=SANDBOX_RUNTIME,
+        )
         sandbox = create_secure_sandbox(config)
-        sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")#创建文件夹
+        sandbox.execute("mkdir -p /workspace/procurement/data /workspace/procurement/charts /conversation_history /workspace /skills /data /analysis /output")
 
-        return SandboxEntry(sandbox=sandbox, state=SandboxState.WARM)#创建sandboxentry档案
+        return SandboxEntry(sandbox=sandbox, state=SandboxState.WARM)
 
-
-
-
-
+    # ============================================================
+    # 认领机制（用户请求沙箱）
+    # ============================================================
 
     def get_sandbox(self, user_id: str) -> CustomOpenSandbox:
+        """
+        获取用户的沙箱实例
+
+        优先级：
+        1. 已有且健康 → 直接返回
+        2. 预热池有空闲 → 认领
+        3. MongoDB 有缓存且健康 → 恢复
+        4. 新建容器
+        """
         with self._lock:
+            # 1. 检查用户是否已有沙箱
             container_name = self._user_map.get(user_id)
-
-            if container_name and container_name in self._entries:  #用户已经有健康沙箱——>直接返回，不创建新容器
+            if container_name and container_name in self._entries:
                 entry = self._entries[container_name]
-
                 if entry.is_healthy():
                     entry.touch()
                     sandbox_logger.debug(f"Returning existing sandbox for {user_id}")
                     return entry.sandbox
                 else:
+                    # 容器故障，清理并重建
                     sandbox_logger.warning(
                         f"Sandbox unhealthy for {user_id}, will rebuild"
                     )
                     self._remove_entry(entry)
 
-        claimed = self._claim_from_warm_pool(user_id)#用户没有可以复用的沙箱，但预热池有空闲容器，领取后直接返回
+        # 2. 尝试从预热池认领
+        claimed = self._claim_from_warm_pool(user_id)
         if claimed:
             return claimed
 
-        restored = self._restore_from_mongodb(user_id)#前两步没有可用沙箱，但数据库记录能帮助恢复原有容器连接
+        # 3. 尝试从 MongoDB 恢复
+        restored = self._restore_from_mongodb(user_id)
         if restored:
             return restored
 
+        # 4. 新建容器
         sandbox_logger.info(f"No warm/cached sandbox for {user_id}, creating new")
-        return self._create_for_user(user_id)#前面三种方式都失败，创建一个新沙箱
+        return self._create_for_user(user_id)
 
+    def register_sandbox(self, user_id: str, sandbox: CustomOpenSandbox) -> SandboxEntry:
+        """登记一个已存在的沙箱容器到管理器（认领态 + 持久化映射）。
 
+        用于复用外部预先创建好的容器（例如 `erp-sandbox`），
+        让健康检查、重建、销毁等生命周期能力同样生效。
+        """
+        entry = SandboxEntry(
+            sandbox=sandbox,
+            user_id=user_id,
+            state=SandboxState.CLAIMED,
+        )
+        entry.claimed_at = datetime.now()
 
+        with self._lock:
+            self._entries[entry.container_name] = entry
+            self._user_map[user_id] = entry.container_name
 
-#从预热池中找到一个空闲且正常的Docker沙箱，分配给用户，并返回沙箱对象。（取出已有对象，并修改属性）
+        self._persist_to_mongodb(entry)
+        sandbox_logger.info(
+            f"Registered existing sandbox {entry.container_name} for {user_id}"
+        )
+        return entry
+
     def _claim_from_warm_pool(self, user_id: str) -> Optional[CustomOpenSandbox]:
+        """从预热池中认领一个空闲容器"""
         with self._lock:
             for entry in self._entries.values():
                 if entry.state == SandboxState.WARM and entry.is_healthy():
+                    # 认领！
                     entry.user_id = user_id
                     entry.state = SandboxState.CLAIMED
                     entry.claimed_at = datetime.now()
@@ -192,8 +297,10 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
                         f"Claimed warm sandbox {entry.container_name} for {user_id}"
                     )
 
+                    # 异步持久化到 MongoDB
                     self._persist_to_mongodb(entry)
 
+                    # 补充预热池
                     threading.Thread(
                         target=self.ensure_warm_pool,
                         daemon=True,
@@ -203,16 +310,20 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
 
         return None
 
-
-
-#为用户创建专属Docker沙箱，创建新对象，并把它登记到字典里
     def _create_for_user(self, user_id: str) -> CustomOpenSandbox:
-        safe_user_id = "".join(c if c.isalnum() else "_" for c in user_id)## 将用户ID中的非字母数字字符替换为下划线，用于生成容器名称
-        name = f"erp-sandbox-{safe_user_id}-{int(time.time()) % 10000}"#生成容器名称
+        """为用户创建新容器"""
+        name = f"erp-sandbox-{uuid.uuid4().hex}"
 
-        config = SandboxConfig(name=name, runtimes=["python"])
-        sandbox = create_secure_sandbox(config)#此三行，创建沙箱
-        sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
+        config = SandboxConfig(
+            name=name,
+            owner_marker=_owner_marker(user_id),
+            runtimes=["python"],
+            read_only=SANDBOX_READ_ONLY,
+            network_mode=SANDBOX_NETWORK_MODE,
+            runtime=SANDBOX_RUNTIME,
+        )
+        sandbox = create_secure_sandbox(config)
+        sandbox.execute("mkdir -p /workspace/procurement/data /workspace/procurement/charts /conversation_history /workspace /skills /data /analysis /output")
 
         entry = SandboxEntry(
             sandbox=sandbox,
@@ -229,62 +340,34 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
         sandbox_logger.info(f"New sandbox created for {user_id}: {name}")
         return sandbox
 
-
-
-
+    # ============================================================
+    # MongoDB 缓存（持久化 user→container 映射）
+    # ============================================================
 
     def _persist_to_mongodb(self, entry: SandboxEntry):
         """将沙箱映射持久化到 MongoDB"""
         try:
-            from pymongo import MongoClient#导入MongoDB客户端
-            import os#读取环境变量
+            from pymongo import MongoClient
+            import os
             mongo_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
-            #先看看系统有没有配置MONGODB_URI，如果有，就用它的值，如果没有，就使用默认地址
             db_name = os.getenv("MONGODB_DB_NAME", "erp_agent")
 
-            client = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)#黄色部分：寻找可用服务器的超时时间是3000毫秒
-            #创建一个用于连接和操作MongDB的客户端对象
-            db = client[db_name]#获取名字为“db_name”的数据库对象
+            client = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
+            db = client[db_name]
 
             db.sandbox_cache.update_one(
-                {"user_id": entry.user_id},#在sandboxcache集合中，根据用户ID查找记录；如果找到了就更新，如果没找到，就新增一条
+                {"user_id": entry.user_id},
                 {"$set": entry.to_dict()},
                 upsert=True,
             )
-            entry.state = SandboxState.CACHED#数据库写入成功后，将内存里的档案状态改为已缓存状态
+            entry.state = SandboxState.CACHED
             client.close()
             sandbox_logger.debug(f"Persisted sandbox cache for {entry.user_id}")
         except Exception as e:
             sandbox_logger.warning(f"Failed to persist sandbox cache: {e}")
 
-
-
-
-
-
-
-
-
-    '''根据 user_id 查询 MongoDB
-           ↓
-       有记录吗？
-       ↙      ↘
-     没有      有
-      ↓        ↓
- return None   获取容器名称
-               ↓
-           查找 Docker 容器
-               ↓
-       容器正常运行吗？
-         ↙         ↘
-        是          否
-        ↓           ↓
-   创建 Python    清理旧缓存
-   沙箱包装对象      ↓
-        ↓       return None
-   return sandbox'''
-#与_persist_from_mongodb()是一对相反函数
     def _restore_from_mongodb(self, user_id: str) -> Optional[CustomOpenSandbox]:
+        """从 MongoDB 恢复沙箱映射"""
         try:
             from pymongo import MongoClient
             import os
@@ -296,24 +379,30 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
             db = client[db_name]
 
             doc = db.sandbox_cache.find_one({"user_id": user_id})
-            client.close()#根据user_id查找
+            client.close()
 
-            if not doc:
+            if not doc or not doc.get("container_id"):
                 return None
 
             container_name = doc.get("container_name", "")
-            sandbox_logger.info(#这三行，是从查询结果doc中读取容器名称
+            sandbox_logger.info(
                 f"Found cached sandbox mapping: {user_id} -> {container_name}"
             )
 
-            docker_client = docker.from_env()#它会创建一个Docker SDK客户端，通过环境配置连接Docker服务。
+            # 尝试连接已有容器
+            docker_client = docker.from_env()
             try:
-                container = docker_client.containers.get(container_name)#根据容器名称获取对应的Docker容器对象
+                container = docker_client.containers.get(container_name)
+                # 旧版缓存可能指向共享容器，不得连接或销毁未核实归属的容器。
+                if (container.id != doc.get("container_id")
+                        or container.labels.get("erp-agent.owner") != _owner_marker(user_id)):
+                    sandbox_logger.warning("Ignoring unverified sandbox mapping")
+                    return None
                 if container.status == "running":
-                    sandbox = CustomOpenSandbox(container_name=container_name)#创建一个新的Python CustomOpenSandbox对象，让它连接刚刚找到的现有Docker容器
+                    sandbox = CustomOpenSandbox(container_name=container_name)
                     entry = SandboxEntry(
                         sandbox=sandbox,
-                        user_id=user_id,  #创建一份新的Python沙箱档案，Docker容器是旧的，但CustomOpenSandbox和SandboxEntry对象是新建的
+                        user_id=user_id,
                         state=SandboxState.CACHED,
                     )
                     entry.claimed_at = datetime.now()
@@ -327,11 +416,12 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
                     )
                     return sandbox
                 else:
+                    # 容器已停止，清理缓存
                     sandbox_logger.info(
                         f"Cached container not running ({container.status}), cleaning cache"
                     )
                     self._cleanup_mongodb_cache(user_id)
-            except docker.errors.NotFound:   #是Docker SDK中的一种异常类型，意思是按找容器名称查找时，没有找到对应的Docker容器
+            except docker.errors.NotFound:
                 sandbox_logger.info(
                     f"Cached container not found, cleaning cache"
                 )
@@ -344,11 +434,8 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
 
         return None
 
-
-
-
-#清理失效的沙箱记录
     def _cleanup_mongodb_cache(self, user_id: str):
+        """清理 MongoDB 中的无效缓存"""
         try:
             from pymongo import MongoClient
             import os
@@ -362,26 +449,22 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
         except Exception as e:
             sandbox_logger.warning(f"Failed to cleanup MongoDB cache: {e}")
 
+    # ============================================================
+    # 重建 / 销毁
+    # ============================================================
 
-
-
-
-
-
-#重新创建用户沙箱
     def rebuild(self, user_id: str = "default_user") -> CustomOpenSandbox:
+        """重建用户沙箱（故障恢复）"""
         with self._lock:
-            container_name = self._user_map.get(user_id)#找到用户原来的沙箱
+            container_name = self._user_map.get(user_id)
             if container_name and container_name in self._entries:
-                entry = self._entries[container_name]#获取沙箱档案
-                self._remove_entry(entry)#清理旧沙箱
+                entry = self._entries[container_name]
+                self._remove_entry(entry)
 
-        return self._create_for_user(user_id)#创建新的用户沙箱
+        return self._create_for_user(user_id)
 
-
-
-#-------销毁操作--------
-    def destroy_user_sandbox(self, user_id: str):#销毁某个用户的沙箱
+    def destroy_user_sandbox(self, user_id: str):
+        """销毁用户沙箱"""
         with self._lock:
             container_name = self._user_map.pop(user_id, None)
             if container_name and container_name in self._entries:
@@ -390,7 +473,8 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
                 self._cleanup_mongodb_cache(user_id)
                 sandbox_logger.info(f"Sandbox destroyed for user: {user_id}")
 
-    def destroy_all(self):#销毁全部沙箱
+    def destroy_all(self):
+        """销毁所有沙箱"""
         with self._lock:
             for entry in list(self._entries.values()):
                 try:
@@ -399,20 +483,48 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
                     pass
             self._entries.clear()
             self._user_map.clear()
+            self._active_runs.clear()
         sandbox_logger.info("All sandboxes destroyed")
 
+    # ============================================================
+    # 超时回收
+    # ============================================================
 
+    def start_run(self, key: str, proxy):
+        """活动流禁止回收。长时间闲置后重新绑定已释放的容器。"""
+        with self._lock:
+            self._active_runs[key] = self._active_runs.get(key, 0) + 1
+            name = self._user_map.get(key)
+            entry = self._entries.get(name)
+            if entry:
+                entry.touch()
+        try:
+            backend = entry.sandbox if entry else self.get_sandbox(key)
+            if proxy.backend is not backend:
+                proxy.replace_backend(backend)
+        except BaseException:
+            self.finish_run(key)
+            raise
 
+    def finish_run(self, key: str):
+        with self._lock:
+            count = self._active_runs.get(key, 0)
+            if count > 1:
+                self._active_runs[key] = count - 1
+            else:
+                self._active_runs.pop(key, None)
+            entry = self._entries.get(self._user_map.get(key))
+            if entry:
+                entry.touch()
 
-
-#--------自动维护---------
-    def cleanup_idle_sandboxes(self):#回收超时沙箱
+    def cleanup_idle_sandboxes(self):
+        """回收超时的空闲沙箱"""
         now = datetime.now()
         with self._lock:
             for entry in list(self._entries.values()):
                 if entry.state in (SandboxState.CLAIMED, SandboxState.CACHED):
                     idle_time = now - entry.last_active_at
-                    if idle_time > self._idle_timeout:
+                    if idle_time > self._idle_timeout and entry.user_id not in self._active_runs:
                         sandbox_logger.info(
                             f"Reclaiming idle sandbox: {entry.container_name} "
                             f"(idle {idle_time.total_seconds()/60:.0f}min)"
@@ -423,7 +535,12 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
                             self._user_map.pop(user_id, None)
                             self._cleanup_mongodb_cache(user_id)
 
-    def get_active_container(self, user_id: str = "default_user") -> Optional[str]:#查询用户的健康容器
+    # ============================================================
+    # 健康检查
+    # ============================================================
+
+    def get_active_container(self, user_id: str = "default_user") -> Optional[str]:
+        """获取用户当前活跃的容器ID（供健康检查中间件使用）"""
         with self._lock:
             container_name = self._user_map.get(user_id)
             if container_name and container_name in self._entries:
@@ -432,13 +549,15 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
                     return entry.container_id
         return None
 
-    def health_check_all(self):#检查所有沙箱的健康状态
+    def health_check_all(self):
+        """检查所有沙箱健康状态"""
         with self._lock:
             unhealthy = []
             for name, entry in self._entries.items():
                 if not entry.is_healthy():
                     unhealthy.append(entry)
 
+        # 在锁外重建故障容器
         for entry in unhealthy:
             sandbox_logger.warning(
                 f"Unhealthy sandbox detected: {entry.container_name} "
@@ -446,8 +565,13 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
             )
             if entry.user_id:
                 self.rebuild(entry.user_id)
-#-------底层清理--------
-    def _remove_entry(self, entry: SandboxEntry):#其他函数可以调用它清理单个沙箱条目
+
+    # ============================================================
+    # 内部工具
+    # ============================================================
+
+    def _remove_entry(self, entry: SandboxEntry):
+        """移除并销毁一个条目（必须在锁内调用）"""
         try:
             entry.sandbox.destroy_container()
         except Exception:
@@ -458,29 +582,11 @@ class SandboxManager:#沙箱管理器：统一管理多个沙箱及其档案
             self._user_map.pop(entry.user_id, None)
 
 
-sandbox_manager = SandboxManager()
- 
+# ============================================================
+# 全局单例
+# ============================================================
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+sandbox_manager = SandboxManager(
+    warm_pool_size=SANDBOX_WARM_POOL_SIZE,
+    idle_timeout_minutes=SANDBOX_IDLE_TIMEOUT_MIN,
+)

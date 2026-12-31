@@ -1,19 +1,32 @@
+"""
+文档生成工具（Harness — 沙箱内结构化文档输出）
+支持生成 Markdown、HTML、CSV、JSON、纯文本报告。
 
+核心设计（Harness 思想）：
+- 所有文件必须先生成在 Docker 沙箱内（/workspace/output/）
+- 用户需要下载时，通过 download_sandbox_file 工具从沙箱提取到本地
+- 沙箱不可用时回退到本地生成
+
+使用场景：
+- 采购分析报告 → Markdown
+- 供应商对比表 → CSV / HTML Table
+- 数据导出 → JSON
+- 会议纪要 → Markdown / HTML
+"""
 import os
 import json
 import csv
 import io
-from pathlib import Path
 from datetime import datetime
 from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
-from ..backends.sandbox_holder import get_sandbox, has_sandbox
+from ..backends.sandbox_holder import get_sandbox
+from ...downloads import publish, validate_filename
+from ..observability import current_tenant_id, current_user_id
 
 # 沙箱内输出目录
 SANDBOX_OUTPUT_DIR = "/workspace/output"
-# 本地回退目录
-LOCAL_DOWNLOAD_DIR = Path(__file__).parent.parent.parent / "download"
 
 
 @tool
@@ -41,13 +54,22 @@ def generate_document(
     Returns:
         文件路径和下载链接
     """
+    format = format.lower().strip()
+
     # 生成文件名
     if not filename:
         safe_title = "".join(c if c.isalnum() or c in "-_" else "_" for c in title[:30])
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"{safe_title}_{timestamp}"
-
-    format = format.lower().strip()
+    else:
+        # 允许调用方传入带扩展名的文件名，避免生成 report.md.md
+        ext_map = {
+            "markdown": ".md", "md": ".md", "html": ".html",
+            "csv": ".csv", "json": ".json", "text": ".txt", "txt": ".txt",
+        }
+        expected_ext = ext_map.get(format)
+        if expected_ext and filename.lower().endswith(expected_ext):
+            filename = filename[: -len(expected_ext)]
 
     try:
         if format == "markdown" or format == "md":
@@ -195,6 +217,7 @@ def _generate_text(title: str, content: str, filename: str) -> str:
 
 def _write_to_sandbox_or_local(filename: str, content: str, title: str, format_name: str) -> str:
     """核心写入逻辑：优先写入沙箱，回退到本地"""
+    validate_filename(filename)
     sandbox = get_sandbox()
 
     if sandbox is not None:
@@ -219,21 +242,15 @@ def _write_to_sandbox_or_local(filename: str, content: str, title: str, format_n
         except Exception as e:
             agent_logger.warning(f"Sandbox write failed ({e}), falling back to local")
 
-    # 回退：写入本地
-    LOCAL_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    file_path = LOCAL_DOWNLOAD_DIR / filename
-    file_path.write_text(content, encoding="utf-8")
-    file_size = file_path.stat().st_size
-    download_url = f"http://localhost:8000/api/download/{file_path.name}"
-
-    agent_logger.info(f"Document generated locally: {file_path.name} ({file_size} bytes)")
+    body = content.encode("utf-8")
+    download_url = publish(current_tenant_id(), current_user_id(), filename, body)
+    file_size = len(body)
     return (
-        f"✅ 文档生成成功!\n"
+        f"✅ 文档生成成功\n"
         f"标题: {title}\n"
         f"格式: {format_name}\n"
         f"文件大小: {file_size / 1024:.1f} KB\n"
-        f"下载链接: {download_url}\n"
-        f"本地路径: {file_path}"
+        f"[下载 {filename}]({download_url})"
     )
 
 

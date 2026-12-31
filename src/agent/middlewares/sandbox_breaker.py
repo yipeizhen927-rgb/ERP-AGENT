@@ -1,4 +1,7 @@
-
+"""
+中间件 7: 沙箱熔断器
+连续 N 次沙箱工具调用失败 → 短路 → 降级响应（避免无限重试拖垮系统）。
+"""
 import time
 from typing import Any, Callable, Awaitable
 
@@ -9,20 +12,33 @@ from ..log_utils import middleware_logger
 
 
 class SandboxCircuitBreakerMiddleware(AgentMiddleware):
-    #指定需要监控的工具（这个集合指定了哪些工具属于沙箱工具）
-    #我只希望熔断器拦截沙箱相关工具，而不是让整个ERP-AGENT停止运行
+    """
+    沙箱熔断器中间件
+
+    三态模型：
+    - CLOSED（正常）：所有工具调用正常通过
+    - OPEN（熔断）：沙箱相关工具直接返回降级响应，不调用 handler
+    - HALF_OPEN（探测）：熔断后经过 recovery_timeout，允许一次试探
+
+    触发条件：连续 failure_threshold 次沙箱工具调用失败
+    恢复条件：HALF_OPEN 状态下一次成功调用 → 回到 CLOSED
+
+    仅拦截沙箱相关工具（execute, run_code 等），MCP/ERP 工具不受影响。
+    """
+
+    # 沙箱相关工具名（这些工具依赖沙箱容器）
     SANDBOX_TOOLS = {"execute", "run_code", "run_python", "shell", "bash"}
-#初始化熔断器的属性：连续失败阈值（failure_threshold:3次，恢复等待时间（recovery_timeout):60秒
+
     def __init__(
         self,
         failure_threshold: int = 3,
         recovery_timeout: float = 60.0,
     ):
-        self._failure_threshold = failure_threshold#连续失败多少次后触发熔断
-        self._recovery_timeout = recovery_timeout#熔断多久后允许尝试恢复
-        self._failure_count: int = 0#记录当前连续失败次数
-        self._state: str = "CLOSED"  # CLOSED / OPEN / HALF_OPEN#记录熔断器当前状态
-        self._last_failure_time: float = 0#记录最后一次失败的时间
+        self._failure_threshold = failure_threshold
+        self._recovery_timeout = recovery_timeout
+        self._failure_count: int = 0
+        self._state: str = "CLOSED"  # CLOSED / OPEN / HALF_OPEN
+        self._last_failure_time: float = 0
         self.tools = []
 
     @property
@@ -30,20 +46,15 @@ class SandboxCircuitBreakerMiddleware(AgentMiddleware):
         return "SandboxCircuitBreakerMiddleware"
 
     def _is_sandbox_tool(self, tool_name: str) -> bool:
-        #判断传入的工具名称是否属于沙箱工具
+        """判断工具是否依赖沙箱"""
         return tool_name.lower() in self.SANDBOX_TOOLS
 
-
-
-
-
-#这部分是整个熔断器的工具调用入口，主要负责判断Agent想调用什么工具，以及是否需要进行熔断检查
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        
+        """拦截沙箱工具调用，实现熔断逻辑"""
         tool_name = request.tool_call.get("name", "")
 
         # 非沙箱工具直接通过
@@ -56,8 +67,8 @@ class SandboxCircuitBreakerMiddleware(AgentMiddleware):
             if time.time() - self._last_failure_time >= self._recovery_timeout:
                 self._state = "HALF_OPEN"
                 middleware_logger.info("Circuit breaker → HALF_OPEN (attempting recovery)")
-            else:#即没有到达恢复时间
-                
+            else:
+                # 直接返回降级响应
                 middleware_logger.warning(
                     f"Circuit breaker OPEN: skipping sandbox tool '{tool_name}'"
                 )
@@ -68,13 +79,13 @@ class SandboxCircuitBreakerMiddleware(AgentMiddleware):
                     status="error",
                 )
 
-        
-        try:#如果允许调用，就执行工具（即熔断器处于CLOSED或者HALF_OPEN,就执行这一部分）
+        # CLOSED 或 HALF_OPEN：执行工具
+        try:
             result = await handler(request)
-            
+            # 成功 → 重置
             self._on_success()
             return result
-        except Exception as e:#执行过程中抛出异常
+        except Exception as e:
             self._on_failure(tool_name, e)
             # 返回错误消息而非抛出异常（让 Agent 知道失败了但可以继续）
             return ToolMessage(
@@ -83,11 +94,6 @@ class SandboxCircuitBreakerMiddleware(AgentMiddleware):
                 tool_call_id=request.tool_call.get("id", ""),
                 status="error",
             )
-
-
-
-
-
 
     def _on_success(self):
         """工具调用成功"""

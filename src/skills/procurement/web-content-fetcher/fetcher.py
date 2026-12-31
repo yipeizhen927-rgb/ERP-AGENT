@@ -1,3 +1,7 @@
+"""
+HTML转Markdown脚本 - 在沙箱内执行
+用法: python fetcher.py --url <target_url> [--output /output/content.md] [--max-length 8000]
+"""
 import argparse
 import sys
 import os
@@ -18,7 +22,7 @@ except ImportError:
 
 
 def fetch_as_markdown(url: str, max_length: int = 8000) -> str:
-
+    """获取网页并转换为Markdown"""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
@@ -29,22 +33,22 @@ def fetch_as_markdown(url: str, max_length: int = 8000) -> str:
 
     soup = BeautifulSoup(response.text, "lxml")
 
-
+    # 移除无用元素
     for tag in soup.find_all(["script", "style", "nav", "footer", "header", "aside", "iframe"]):
         tag.decompose()
 
-
+    # 移除广告类class
     for tag in soup.find_all(class_=lambda c: c and any(
         kw in str(c).lower() for kw in ["ad", "banner", "sponsor", "popup"]
     )):
         tag.decompose()
 
-
+    # 获取主体内容
     main = soup.find("main") or soup.find("article") or soup.find("body")
     if not main:
         return ""
 
-
+    # 转换为Markdown
     markdown = md(
         str(main),
         heading_style="ATX",
@@ -52,7 +56,7 @@ def fetch_as_markdown(url: str, max_length: int = 8000) -> str:
         strip=["img"],
     )
 
-
+    # 清理多余空行
     lines = [line.rstrip() for line in markdown.split("\n")]
     cleaned = []
     prev_empty = False
@@ -67,7 +71,7 @@ def fetch_as_markdown(url: str, max_length: int = 8000) -> str:
 
     result = "\n".join(cleaned).strip()
 
-
+    # 限制长度
     if len(result) > max_length:
         result = result[:max_length] + "\n\n... (内容已截断)"
 

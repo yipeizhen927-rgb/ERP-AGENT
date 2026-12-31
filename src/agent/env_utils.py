@@ -1,27 +1,35 @@
+"""
+环境变量加载工具
+从项目根目录 .env 文件加载环境变量到 os.environ
+"""
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-#load_dotenv()会读取.env文件，把里面的配置加载到当前python进程的环境变量中
-
-def get_env(key:str,default = None) -> str:
-    return os.getenv(key,default)#get_env():读取一个配置，找不到就使用默认值
-
-
-def get_env_int(key:str,default:int = 0) -> int:
-    return int(os.getenv(key,str(default)))
 
 
 def load_env():
+    """加载环境文件（默认 .env；可用 ENV_FILE 指定 .env.dev / .env.prod 等）。"""
+    # 项目根目录：src/agent/../../.env
     project_root = Path(__file__).parent.parent.parent
-    env_file = project_root / ".env"
+    env_name = os.getenv("ENV_FILE", ".env") or ".env"
+    env_file = Path(env_name)
+    if not env_file.is_absolute():
+        env_file = project_root / env_file
     if env_file.exists():
-        load_dotenv(env_file,override=True)
-    else:
-        print(f"⚠️.env file not found at {env_file}")
+        # 容器、CI 和运行进程注入的变量具有最高优先级。
+        load_dotenv(env_file, override=False)
+
+
+def get_env(key: str, default: str = None) -> str:
+    """获取环境变量"""
+    return os.getenv(key, default)
+
+
+def get_env_int(key: str, default: int = 0) -> int:
+    """获取整数环境变量"""
+    return int(os.getenv(key, str(default)))
+
+
+# 模块加载时自动加载 .env
 load_env()
-
-
-
-
-
-
+#加载进去之后可以直接通过 os.getenv(key, default) 获取 key是键  default是默认值

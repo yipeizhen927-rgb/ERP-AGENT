@@ -11,9 +11,9 @@ export default function ThinkingIndicator({ visible }: Props) {
     <div className="flex items-center gap-3 px-4 py-3 animate-fade-in">
       <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center shrink-0">
         <div className="relative w-4 h-4">
-          {         }
+          {/* 旋转环 */}
           <div className="absolute inset-0 rounded-full border-2 border-blue-200 border-t-blue-600 animate-spin" />
-          {         }
+          {/* 中心点 */}
           <div className="absolute inset-[5px] rounded-full bg-blue-500 animate-pulse" />
         </div>
       </div>
